@@ -51,7 +51,10 @@
           " 「" + (line.display_text || line.text) + "」";
       });
       return [(index + 1) + ". " + begin.toFixed(2) + "–" + elapsed.toFixed(2) + "초 (본문 상대 시각)",
-        c.frame, c.camera, c.content, c.transition, ...speech].filter(Boolean).join("\n");
+        c.frame, c.camera, c.content, c.transition,
+        c.previs_blocking?.opening && "블록 프리비즈 시작 배치: " + c.previs_blocking.opening,
+        c.previs_blocking?.closing && "블록 프리비즈 끝 배치: " + c.previs_blocking.closing,
+        ...speech].filter(Boolean).join("\n");
     });
     const intro = [
       "아래 생성 묶음 하나를 Higgsfield Seedance 프롬프트로 다듬어줘. 씬 전체는 연기와 연결을 이해하는 맥락이다.",

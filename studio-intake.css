@@ -157,7 +157,7 @@
 #studio-intake .intake-error { border-inline-start: 2px solid currentColor; padding-inline-start: 9px; }
 #studio-intake .intake-result { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--intake-line); }
 #studio-intake .intake-result h3 { overflow-wrap: anywhere; }
-#studio-intake .intake-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; margin: 0; background: var(--intake-line); border: 1px solid var(--intake-line); }
+#studio-intake .intake-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 1px; margin: 0; background: var(--intake-line); border: 1px solid var(--intake-line); }
 #studio-intake .intake-metrics div { padding: 8px 10px; background: #fff; }
 #studio-intake .intake-metrics dt { color: var(--intake-muted); font-size: 12px; }
 #studio-intake .intake-metrics dd { margin: 2px 0 0; font-size: 22px; line-height: 1; font-weight: 700; font-variant-numeric: tabular-nums; }

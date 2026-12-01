@@ -1,0 +1,30 @@
+.studio-block-previs {
+    margin: 0 0 14px;
+    overflow: hidden;
+    border: 1px solid #a8b9cd;
+    border-radius: 8px;
+    background: #eff4fa;
+}
+
+.studio-block-previs canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+}
+
+.studio-block-previs figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 4px 12px;
+    padding: 8px 12px;
+    border-top: 1px solid #a8b9cd;
+    background: #f8fafc;
+    color: #24394d;
+    font-size: 13px;
+}
+
+.studio-block-previs figcaption span:first-child { font-weight: 700; }
+.studio-block-previs figcaption span:last-child { color: #4d6278; font-size: 12px; }

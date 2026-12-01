@@ -344,6 +344,7 @@
       media: null, framing: shot.frame, angle: shot.camera, body: content, production: '대본 기반 연출 초안',
       conti: {
         frame: shot.frame, camera: shot.camera, content, transition: shot.cue, dialogue: lines,
+        planning_focus: shot.focus,
         source_paragraphs: [entry.row.id],
         detail: { relationship: '앞뒤 컷의 위치·시선·손동작과 원문의 진행을 유지한다.', camera: { lens_mm: null } },
       },
@@ -463,12 +464,25 @@
     return notes;
   }
 
-  function seedancePrompt(scene, shots, references, notes) {
+  function previsPlacement(cut, opening) {
+    if (!cut || cut.focus === 'prop') return '';
+    const subjects = new Set(cut.camera.subjectIds || []);
+    return cut.cast.filter(actor => (!subjects.size || subjects.has(actor.id)) &&
+      (opening ? actor.fromVisible : actor.visible) !== false).map(actor => {
+      const x = opening ? actor.fromX : actor.x;
+      const y = opening ? actor.fromY : actor.y;
+      const side = x < 3.34 ? 'left' : x > 6.66 ? 'right' : 'center';
+      const depth = y < 2 ? 'foreground' : y > 4 ? 'background' : 'middle distance';
+      return actor.name + ' at ' + side + ' in the ' + depth;
+    }).join('; ');
+  }
+
+  function seedancePrompt(scene, shots, references, notes, previsCuts) {
     let ticks = 0;
     const stages = shots.map(shot => {
       const start = (ticks / 10).toFixed(2);
       ticks += shot.ticks;
-      return { ...shot, start, end: (ticks / 10).toFixed(2) };
+      return { ...shot, start, end: (ticks / 10).toFixed(2), previs: previsCuts.get(shot.item.id) };
     });
     const total = stages.at(-1).end;
     const active = references.filter(reference => reference.status === 'ready' && reference.url);
@@ -489,13 +503,19 @@
     const action = stages.map((stage, index) => {
       const line = stage.item.conti.dialogue[0];
       const voice = line && ('Spoken once by ' + line.speaker + (line.off_screen ? ', off screen' : '') + ': “' + line.display_text.trimEnd() + '”');
-      const heading = stage.start + '–' + stage.end + 's — CUT ' + pad(index + 1) + ' — ' + optics[stage.focus] + (index ? ' — HARD CUT' : '');
+      const fov = stage.previs?.camera?.fov;
+      const framing = fov ? optics[stage.focus].replace(/^\d+°/u, fov + '°') : optics[stage.focus];
+      const heading = stage.start + '–' + stage.end + 's — CUT ' + pad(index + 1) + ' — ' + framing + (index ? ' — HARD CUT' : '');
+      const from = previsPlacement(stage.previs, true);
+      const to = previsPlacement(stage.previs, false);
+      if (from || to) stage.item.conti.previs_blocking = { opening: from, closing: to };
       return [
         heading,
+        index > 0 && from && 'Opening positions in the established space: ' + from + '.',
         stage.sourceAction && 'Scripted physical cue: “' + stage.sourceAction + '”.',
         voice,
         line?.continues && 'Keep the same voice and cadence through this fragment.',
-        'END STATE: Retain the position, orientation, and prop placement reached at ' + stage.end + 's.',
+        'END STATE: ' + (to ? to + '. ' : '') + 'Retain the orientation and prop placement reached at ' + stage.end + 's.',
       ].filter(Boolean).join('\n');
     });
     const location = scene.sourceHeading
@@ -508,7 +528,9 @@
     const blocks = [
       ['SCENE CONTEXT', location],
       activeLines.length && ['ACTIVE REFERENCES', ...activeLines],
-      ['FIRST FRAME / BLOCKING', opening],
+      ['FIRST FRAME / BLOCKING', opening,
+        first.item.conti.previs_blocking?.opening && 'Opening positions in the established space: ' +
+          first.item.conti.previs_blocking.opening + '.'].filter(Boolean),
       ['FORMAT MODE', format],
       ['OPTICS', 'Use the field of view specified at each timestamp.'],
       ['CAMERA', 'Hold the stage framing and focus through each interval. Establish the screen axis from the scripted positions.'],
@@ -524,7 +546,7 @@
     return blocks.filter(Boolean).map(block => block.join('\n')).join('\n\n') + '\n';
   }
 
-  function promptGroups(scene, shots, assets) {
+  function promptGroups(scene, shots, assets, previsCuts) {
     const groups = [];
     const notes = actingNotes(shots);
     let start = 0;
@@ -535,7 +557,7 @@
       const id = scene.id + '-G' + pad(batch);
       const references = promptReferences(scene, segment, batch, groups.at(-1)?.id, assets);
       const ticks = segment.reduce((sum, shot) => sum + shot.ticks, 0);
-      const text = seedancePrompt(scene, segment, references, notes);
+      const text = seedancePrompt(scene, segment, references, notes, previsCuts);
       groups.push({
         id, scene_id: scene.id, scene_title: scene.title,
         display_name: 'S#' + scene.scene_number + ' · 생성 초안 ' + batch,
@@ -563,7 +585,7 @@
     const items = [];
     const scriptScenes = [];
     const audioEvents = [];
-    const groups = [];
+    const scenePlans = [];
     let runningTime = 0;
     let lastAct = null;
 
@@ -579,29 +601,30 @@
         short_title: scene.shortTitle, scene_number, leaf: false, media: null, duration: (plan.end - runningTime) / 10,
       });
       items.push(...plan.shots.map(shot => shot.item));
-      groups.push(...promptGroups(scene, plan.shots, assets));
+      scenePlans.push({ scene, shots: plan.shots });
       audioEvents.push(...plan.events);
       scriptScenes.push({ id, title: sceneTitle, sourceHeading, scene_number, rows });
       runningTime = plan.end;
     }
-    if (!groups.length) throw new Error('씬 제목과 인물 목록만 읽었습니다. 장면 안에 대사 또는 지문이 있는지 확인해 주세요.');
-    return {
-      number: episode,
-      title: episodeTitle,
-      data: {
-        number: episode, title: episodeTitle, items,
-        script: {
-          scenes: scriptScenes, notes: parsed.notes, required_count: parsed.requiredCount, required_label: '원문 강조',
-          dialogue_count: audioEvents.length, sourceTitle: parsed.sourceTitle || episodeTitle, sourceFilename: sourceName,
-        },
-        team_prompt_groups: groups, prompt_candidates: [], episode_duration: runningTime / 10,
-        full_movie: null, act_movies: [], scene_movies: [],
-        previs_note: '대본을 기준으로 추정한 컷 시간과 무음 타이밍',
-        prompt_note: 'Seedance 2.5 연출 초안입니다. 영문 지시와 원문 대사로 구성됩니다. 생성 전 컷 구도와 참조 파일을 확인하세요.',
-        source_files: sourceName ? [{ label: '업로드 원본 대본', path: sourceName }] : [],
-        audio_events: audioEvents, external_generation_verified: false,
+    if (!items.some(item => item.leaf)) throw new Error('씬 제목과 인물 목록만 읽었습니다. 장면 안에 대사 또는 지문이 있는지 확인해 주세요.');
+    const data = {
+      number: episode, title: episodeTitle, items,
+      script: {
+        scenes: scriptScenes, notes: parsed.notes, required_count: parsed.requiredCount, required_label: '원문 강조',
+        dialogue_count: audioEvents.length, sourceTitle: parsed.sourceTitle || episodeTitle, sourceFilename: sourceName,
       },
+      prompt_candidates: [], episode_duration: runningTime / 10,
+      full_movie: null, act_movies: [], scene_movies: [],
+      prompt_note: 'Seedance 2.5 연출 초안입니다. 영문 지시와 원문 대사로 구성됩니다. 생성 전 컷 구도와 참조 파일을 확인하세요.',
+      source_files: sourceName ? [{ label: '업로드 원본 대본', path: sourceName }] : [],
+      audio_events: audioEvents, external_generation_verified: false,
     };
+    const previs = root.StudioPrevisPlan?.build(data);
+    const previsCuts = new Map((previs?.cuts || []).map(cut => [cut.id, cut]));
+    data.previs_plan = previs || null;
+    data.previs_note = previs ? '대본 기반 블록 프리비즈 · 배치와 움직임 초안' : '대본을 기준으로 추정한 컷 시간과 무음 타이밍';
+    data.team_prompt_groups = scenePlans.flatMap(plan => promptGroups(plan.scene, plan.shots, assets, previsCuts));
+    return { number: episode, title: episodeTitle, data };
   }
 
   const api = Object.freeze({ build });

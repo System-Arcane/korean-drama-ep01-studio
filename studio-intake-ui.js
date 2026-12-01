@@ -242,13 +242,14 @@
         }
 
         function showResult(prepared) {
-            const { script, items, team_prompt_groups: groups } = prepared.data;
+            const { script, items, team_prompt_groups: groups, previs_plan: previs } = prepared.data;
             element("intake-result-heading").textContent = [prepared.number + "화", prepared.title].filter(Boolean).join(" · ");
             const metrics = element("intake-metrics");
             metrics.replaceChildren();
             for (const [label, value] of [
                 ["씬", script.scenes.length],
                 ["콘티 컷", items.filter((item) => item.leaf).length],
+                ...(previs ? [["프리비즈 컷", previs.cuts.length]] : []),
                 ["프롬프트 묶음", groups.length],
             ]) {
                 const item = document.createElement("div");
@@ -256,6 +257,7 @@
                 metrics.append(item);
             }
             element("intake-scenes").replaceChildren(...script.scenes.map((scene) => makeNode("li", scene.title)));
+            previewButton.textContent = previs ? "블록 프리비즈 미리보기" : "제작실에서 미리보기";
             const warnings = element("intake-review");
             warnings.replaceChildren(...(prepared.warnings || []).map((note) => makeNode("li", note)));
             warnings.hidden = !warnings.childElementCount;
