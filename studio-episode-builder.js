@@ -1,0 +1,545 @@
+(function (root) {
+  'use strict';
+
+  const MAX_BATCH_TICKS = 300;
+  const pad = number => String(number).padStart(2, '0');
+  const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  const escapeHTML = text => text.replace(/[&<>"']/g, character => entities[character]);
+  const cleanView = text => text.replace(/^\uFEFF/, '').trim();
+  const metadataLabel = /^(?:등장인물|인물|출연|캐릭터|장소|시간|제목|부제|대본|장면|씬|화수|도입|참고|연출|기획|소품|음향|메모|비고|작성자|원문|작가|주제|학습 목표|CAST|LOCATION|NOTE|SFX|BGM)$/iu;
+  const projectSpeakers = new Set([
+    '트랑', '나디아', '루카스', '아델', '시우', '준영', '미오', '장홍',
+    '김 선생님', '김선생님', '정 선생님', '정선생님', '선생님', '학생들', '모두',
+    '나레이션', '내레이션',
+  ]);
+  const stageOnly = /^(?:\([^()]*\)|（[^（）]*）|\[[^\[\]]*\]|\*[^*]+\*)[\s.!?。]*$/u;
+  const wordDuration = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{N}]+(?:[’'-][\p{L}\p{N}]+)*/gu;
+  const stop = /[.!?。！？…]+(?:["'”’」』])?(?=\s|$)/gu;
+  const offScreen = /\s*\((?:off|o\.?s\.?|v\.?o\.?|e|n|na|나레이션|내레이션|화면\s*밖|화면\s*외|목소리)\)\s*$/iu;
+
+  function cleanHeading(text) {
+    return text.replace(/^#{1,6}\s+(?=\D)/u, '').replace(/^\*\*(.*?)\*\*$/u, '$1').trim();
+  }
+
+  function identifyScene(heading) {
+    const numbered = heading.match(/^(?:S\s*#?\s*|SCENE\s+#?\s*|씬\s*#?\s*|장면\s*#?\s*|#\s*)(\d{1,3})(?=$|[\s.．:：·)\-–])\s*[.．:：·)\-–]?\s*(.*)$/iu);
+    if (numbered) return numbered[2] || '장소 미기재';
+    if (/^(?:INT\.?(?:\s*\/\s*EXT\.?)?|EXT\.?)(?:\s|[.．:：])/iu.test(heading)) return heading;
+    if (/^(?:씬|장면)\s*[:：]\s*\S/u.test(heading)) return heading.replace(/^[^:：]+[:：]\s*/u, '');
+    return '';
+  }
+
+  function identifyAct(heading) {
+    const match = heading.match(/^(?:ACT\s*#?\d{1,3}|(?:제\s*)?\d{1,3}\s*막|막\s*\d{1,3})(?=$|[\s.．:：·)\-–])\s*[.．:：·)\-–]?\s*(.*)$/iu);
+    return match ? match[1] || heading : '';
+  }
+
+  function speakerName(prefix) {
+    const cue = prefix.trim().replace(/^[-*>]\s+|^\*\*|\*\*$/gu, '').trim();
+    const outside = offScreen.test(cue);
+    const name = cue.replace(offScreen, '').trim();
+    const names = name.split(/\s*[&＆/]\s*/u);
+    if (names.some(part => !/^[\p{L}][\p{L}\p{N}\s.'’·-]{0,23}$/u.test(part)
+      || part.split(/\s+/u).length > 4 || metadataLabel.test(part))) return null;
+    return { name, names, outside };
+  }
+
+  function explicitSpeech(raw) {
+    const split = raw.trimStart().match(/^([^:\t：\u3000\n]{1,35}?)(?:[ \t]*[:：][ \t]*|[\t\u3000]+[ \t\u3000]*| {2,})(.*)$/su);
+    if (!split) return null;
+    const actor = speakerName(split[1]);
+    if (!actor) return null;
+    const content = split[2];
+    return { ...actor, offset: raw.length - content.length };
+  }
+
+  function readableMarks(raw, ranges) {
+    if (!Array.isArray(ranges)) return [];
+    const valid = ranges
+      .filter(range => Array.isArray(range) && Number.isInteger(range[0]) && Number.isInteger(range[1]))
+      .map(([start, end]) => [Math.max(0, start), Math.min(raw.length, end)])
+      .filter(([start, end]) => start < end)
+      .sort((left, right) => left[0] - right[0]);
+    const marks = [];
+    for (const [start, end] of valid) {
+      const last = marks.at(-1);
+      if (last && start < last[1]) last[1] = Math.max(last[1], end);
+      else marks.push([start, end]);
+    }
+    return marks;
+  }
+
+  function paragraphRow(prefix, source, index, actor, markState, extra = {}) {
+    const raw = source.text;
+    const marks = readableMarks(raw, source.highlights);
+    // Keep speaker-only source highlights visible where the viewer renders the line.
+    const retainLabel = actor && marks.some(([, end]) => end <= actor.offset);
+    const offset = retainLabel ? 0 : actor?.offset ?? 0;
+    const text = raw.slice(offset);
+    let cursor = 0;
+    let html = '';
+    for (const [start, end] of marks) {
+      const low = Math.max(0, start - offset);
+      const high = end - offset;
+      if (high <= low) continue;
+      const markId = prefix + '-Y' + String(++markState.count).padStart(3, '0');
+      html += escapeHTML(text.slice(cursor, low)) + '<mark data-required="' + markId + '">' + escapeHTML(text.slice(low, high)) + '</mark>';
+      cursor = high;
+    }
+    html += escapeHTML(text.slice(cursor));
+    return {
+      id: 'P' + String(index + 1).padStart(3, '0'), raw, text, html,
+      speaker: retainLabel ? '' : actor?.name ?? '',
+      kind: actor ? 'dialogue' : 'action',
+      ...extra,
+    };
+  }
+
+  function splitDirections(text) {
+    const source = text.trim();
+    const leading = source.match(/^(?:\([^()]*\)|（[^（）]*）|\[[^\[\]]*\])\s*/u);
+    const direction = leading?.[0].trim() || '';
+    const speech = source.slice(leading?.[0].length || 0);
+    if (/^[\s?？!！.…。]+$/u.test(speech)) return { speech: '', direction: source };
+    return { speech, direction };
+  }
+
+  function isNarrative(text, known) {
+    if (stageOnly.test(text) || /^(?:컷\s*\d|CUT\s*\d|(?:FADE|DISSOLVE|CUT TO)\b)/iu.test(text)) return true;
+    const narrated = /(?:는다|ㄴ다|했다|였다|있다|없다|보인다|인다|나온다|간다|된다|선다|본다|웃는다|니까\.)[.。]?$/u;
+    return narrated.test(text) && !/^(?:저|나|우리|너|제|내|아니|그래)[\s,.!]/u.test(text)
+      && ([...known].some(name => text.startsWith(name)) || /(?:카메라|화면|사진|정적|암전|장면|복도|창|문\s|소리|잠시|사람들)/u.test(text));
+  }
+
+  function collectCast(text, known) {
+    const declaration = text.match(/^[-*]?\s*(?:등장인물|출연|인물|CAST)\s*[:：]\s*(.*)$/iu);
+    if (!declaration) return false;
+    for (const entry of declaration[1].split(/\s*[/,·]\s*/u)) {
+      const actor = speakerName(entry.replace(/\s*[（(][^）)]*[）)]\s*$/u, ''));
+      if (actor) known.add(actor.name);
+    }
+    return true;
+  }
+
+  function inferTitle(heading) {
+    const marked = heading.match(/^(?:제목|부제|TITLE|SUBTITLE)\s*[:：]\s*(.+)$/iu);
+    if (marked) return marked[1];
+    const conventional = heading.match(/^<\s*([^>]+?)\s*>\s*(?:[-–—·]\s*(.+))?$/u);
+    if (conventional) return conventional[2]?.trim().replace(/\.$/u, '') || conventional[1].split(/\s*[:：]\s*/u)[0];
+    return heading;
+  }
+
+  function parseParagraphs(prefix, paragraphs, filename) {
+    const scenes = [];
+    const notes = [];
+    const known = new Set(projectSpeakers);
+    const markState = { count: 0 };
+    const namedScene = paragraphs.some(paragraph => paragraph && typeof paragraph.text === 'string' && !paragraph.footnote && identifyScene(cleanHeading(cleanView(paragraph.text))));
+    const markedScenes = /\.(?:md|markdown)$/iu.test(filename);
+    let scene = null;
+    let actTitle = '전체 장면';
+    let actNumber = 1;
+    let turn = null;
+    let turnCount = 0;
+    let adjacent = false;
+    let inNotes = false;
+    let castContinuation = false;
+    let sourceTitle = '';
+    let detectedTitle = '';
+
+    function registerScene(headingTitle, originalHeading) {
+      const number = scenes.length + 1;
+      scene = {
+        id: prefix + '-S' + pad(number), title: (namedScene || originalHeading ? 'S#' + number + ' · ' : '') + headingTitle,
+        shortTitle: headingTitle, sourceHeading: originalHeading, scene_number: number, rows: [],
+        actNumber, actTitle, production: [],
+      };
+      scenes.push(scene);
+      turn = null;
+      adjacent = false;
+      inNotes = false;
+      castContinuation = false;
+    }
+
+    paragraphs.forEach((source, index) => {
+      if (typeof source?.text !== 'string') return;
+      const raw = source.text;
+      const trimmed = cleanView(raw);
+      if (!trimmed) {
+        adjacent = false;
+        return;
+      }
+      if (source.footnote) {
+        notes.push(trimmed);
+        adjacent = false;
+        return;
+      }
+      const heading = cleanHeading(trimmed);
+      const act = identifyAct(heading);
+      if (act) {
+        if (scenes.some(entry => entry.actNumber === actNumber)) actNumber += 1;
+        actTitle = act;
+        scene = null;
+        turn = null;
+        adjacent = false;
+        inNotes = false;
+        castContinuation = false;
+        return;
+      }
+      const textualHeading = markedScenes && /^#{2,6}\s/u.test(trimmed) && /\s*\/\s*(?:아침|낮|오전|오후|점심|저녁|밤|새벽|DAY|NIGHT)$/iu.test(heading);
+      const sceneTitle = identifyScene(heading) || (textualHeading ? heading : '');
+      if (sceneTitle) {
+        registerScene(sceneTitle, raw);
+        if (source.highlights?.length) scene.rows.push(paragraphRow(prefix, source, index, null, markState));
+        return;
+      }
+      if (/^(?:작성자\s*메모|작가\s*메모|작가의\s*말)(?:\s*[:：]|$)/u.test(heading)) inNotes = true;
+      if (inNotes) {
+        notes.push(trimmed);
+        return;
+      }
+      if (!scene && !scenes.length && /^(?:제목|부제|TITLE|SUBTITLE)\s*[:：]\s*\S/iu.test(heading)) {
+        detectedTitle = inferTitle(heading);
+        sourceTitle = heading;
+        notes.push(trimmed);
+        return;
+      }
+      if (!scene && namedScene && actNumber === 1 && !scenes.length) {
+        if (!sourceTitle) {
+          sourceTitle = heading;
+          detectedTitle = inferTitle(heading);
+        }
+        notes.push(trimmed);
+        return;
+      }
+      if (!scene && /^#\s+\S/u.test(trimmed)) {
+        sourceTitle ||= heading;
+        detectedTitle ||= inferTitle(heading);
+        notes.push(trimmed);
+        return;
+      }
+      if (!scene) registerScene('전체 장면', '');
+      if (collectCast(trimmed, known) || (castContinuation && !explicitSpeech(raw) && /\s[/·]\s/u.test(trimmed))) {
+        castContinuation = true;
+        scene.rows.push(paragraphRow(prefix, source, index, null, markState, { sourceKind: 'cast' }));
+        turn = null;
+        adjacent = false;
+        return;
+      }
+      castContinuation = false;
+      const actor = explicitSpeech(raw);
+      const label = actor || (known.has(trimmed) ? speakerName(trimmed) : null);
+      let spoken = null;
+      let stageBetweenLines = false;
+      if (label) {
+        for (const name of label.names) known.add(name);
+        turn = { ...label, id: prefix + '-L' + String(++turnCount).padStart(3, '0') };
+        if (actor && raw.slice(actor.offset).trim()) spoken = actor;
+        adjacent = true;
+      } else {
+        const markedAction = /^\s*[-*]\s+/u.test(trimmed);
+        const isContinuation = turn && !markedAction && !isNarrative(trimmed, known)
+          && (adjacent || /^[ \t\u3000]{2,}/u.test(raw));
+        stageBetweenLines = Boolean(turn && adjacent && stageOnly.test(trimmed));
+        if (isContinuation) spoken = { ...turn, offset: 0 };
+        else if (!stageBetweenLines) {
+          turn = null;
+          adjacent = false;
+        }
+      }
+      const directions = spoken && splitDirections(raw.slice(spoken.offset));
+      const row = paragraphRow(prefix, source, index, directions?.speech ? spoken : null, markState);
+      scene.rows.push(row);
+      if (directions) {
+        const { speech, direction } = directions;
+        if (speech) scene.production.push({ row, speech, direction, actor: spoken, turnId: turn.id });
+        else if (direction) scene.production.push({ row, action: direction, turnId: turn.id });
+      } else if (!label && !/^(?:등장인물|작성자 메모|참고 이미지|원문 참고 이미지)(?:\s|[:：]|$)/u.test(trimmed)) {
+        scene.production.push({ row, action: trimmed, ...(stageBetweenLines ? { turnId: turn.id } : {}) });
+      }
+    });
+    const populated = scenes.filter(entry => entry.rows.length);
+    if (!populated.length) throw new Error('장면에 표시할 대사나 지문이 없습니다. 제목 아래에 대본 본문이 있는지 확인해 주세요.');
+    if (!namedScene && !populated.some(entry => entry.sourceHeading)) {
+      notes.unshift('장면 제목을 찾지 못해 본문을 한 씬으로 구성했습니다. S#1. 장소 / 시간 형식으로 장면을 나눌 수 있습니다.');
+    }
+    return { scenes: populated, notes, requiredCount: markState.count, sourceTitle, detectedTitle };
+  }
+
+  function speechTicks(text) {
+    let units = 0;
+    for (const [word] of text.matchAll(wordDuration)) {
+      units += /^[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(word)
+        ? 2.7 : Math.max(3.9, word.length * 0.85);
+    }
+    const pauses = (text.match(/[,.!?。！？…;:]/gu) || []).length * 1.5;
+    return Math.max(9, Math.ceil(units + pauses + 3));
+  }
+
+  function splitLongSentence(sentence) {
+    if (speechTicks(sentence) <= MAX_BATCH_TICKS) return [sentence];
+    const pieces = [];
+    let current = '';
+    for (const part of sentence.match(/\S+\s*|\s+/gu) || []) {
+      if (current && speechTicks(current + part) > MAX_BATCH_TICKS) {
+        pieces.push(current);
+        current = '';
+      }
+      if (speechTicks(part) <= MAX_BATCH_TICKS) {
+        current += part;
+        continue;
+      }
+      // Long, unbroken input still needs exact source order and a usable batch length.
+      for (const character of part) {
+        if (speechTicks(current + character) > MAX_BATCH_TICKS) {
+          pieces.push(current);
+          current = '';
+        }
+        current += character;
+      }
+    }
+    if (current) pieces.push(current);
+    return pieces;
+  }
+
+  function splitSpeech(speech) {
+    if (speechTicks(speech) <= 70) return [speech];
+    const sentences = [];
+    let cursor = 0;
+    for (const ending of speech.matchAll(stop)) {
+      let end = ending.index + ending[0].length;
+      while (end < speech.length && /\s/u.test(speech[end])) end += 1;
+      sentences.push(speech.slice(cursor, end));
+      cursor = end;
+    }
+    if (cursor < speech.length) sentences.push(speech.slice(cursor));
+    return sentences.flatMap(splitLongSentence);
+  }
+
+  function shotFor(entry, segment, firstInScene, continues, priorFrame) {
+    const sourceDirection = entry.direction || entry.action || '';
+    const physicalCue = /(?:사진|휴대폰|핸드폰|스마트폰|책상|편지|액자|소포|잡지|가방|컵|식판|기타|손|칠판)/u.test(sourceDirection);
+    const moveCue = /(?:들어|나가|나오|지나|일어|다가|앉|걷|뛰|문을 열|출입)/u.test(sourceDirection);
+    const responseCue = /(?:쳐다|바라|고개|눈길|눈을|웃|놀라|듣|끄덕|미소|대답)/u.test(sourceDirection);
+    const endQuestion = /[?？]\s*$/u.test(segment);
+    if (physicalCue) return { frame: '지문 속 손과 소품', camera: '소품 인서트 후보', cue: '원문에 지정된 소품이나 손동작이 보이는 시점' };
+    if (firstInScene || moveCue) return { frame: '인물과 공간의 관계', camera: '관계가 보이는 전체숏 후보', cue: firstInScene ? '장면 전환과 첫 행동' : '원문에 지정된 이동이나 자세 전환' };
+    if (entry.actor?.outside) return { frame: '화면 밖 화자가 말을 건네는 상황', camera: '지문 속 상대 또는 환경을 확인한 뒤 결정', cue: '화면 밖 대사 시작' };
+    if (endQuestion || responseCue) return { frame: endQuestion ? '질문을 건네는 관계' : '지문 속 시선이나 반응', camera: '화자와 청자의 관계를 읽을 수 있는 구도 후보', cue: endQuestion ? '질문의 어구가 끝나는 시점' : '원문의 시선이나 반응이 시작되는 시점' };
+    if (continues && priorFrame !== '말을 듣는 관계') return { frame: '말을 듣는 관계', camera: '청자 포함 구도 후보', cue: '같은 화자의 다음 문장 시작' };
+    if (entry.actor) return { frame: entry.actor.name + '의 발화와 관계', camera: '대화 위치와 시선축을 확인한 뒤 결정', cue: '원문에 배정된 발화 시작' };
+    return { frame: '지문에 지정된 행동', camera: '동작을 읽을 수 있는 구도 후보', cue: '원문에 적힌 다음 행동 시작' };
+  }
+
+  function shotItem(scene, entry, number, ticks, start, shot, lines) {
+    const content = entry.direction || entry.action || (entry.actor.name + '의 대사와 같은 공간의 관계를 유지한다.');
+    return {
+      id: scene.id + '-C' + pad(number), parent: scene.id, kind: 'shot', kindLabel: '컷', leaf: true,
+      title: '컷 ' + number + ' · ' + shot.frame, display_name: 'S#' + scene.scene_number + ' · 컷 ' + number,
+      number, duration: ticks / 10, start: start / 10, end: (start + ticks) / 10,
+      media: null, framing: shot.frame, angle: shot.camera, body: content, production: '대본 기반 연출 초안',
+      conti: {
+        frame: shot.frame, camera: shot.camera, content, transition: shot.cue, dialogue: lines,
+        source_paragraphs: [entry.row.id],
+        detail: { relationship: '앞뒤 컷의 위치·시선·손동작과 원문의 진행을 유지한다.', camera: { lens_mm: null } },
+      },
+    };
+  }
+
+  function planScene(scene, start) {
+    const shots = [];
+    const events = [];
+    let now = start;
+    for (const [entryIndex, entry] of scene.production.entries()) {
+      const segments = entry.speech ? splitSpeech(entry.speech) : [''];
+      const durations = segments.map(segment => entry.speech ? speechTicks(segment) : Math.min(65, Math.max(19, 14 + Math.ceil(entry.action.length * 0.35))));
+      const paragraphEnd = now + durations.reduce((sum, ticks) => sum + ticks, 0);
+      const eventId = scene.id + '-' + entry.row.id;
+      const previousEvent = events.at(-1);
+      if (entry.speech) events.push({ id: eventId, line_id: entry.turnId, paragraph_id: entry.row.id, scene_id: scene.id, speaker: entry.actor.name, text: entry.speech, start: now / 10, end: paragraphEnd / 10 });
+      const sameTurnNext = Boolean(entry.turnId && entry.turnId === scene.production[entryIndex + 1]?.turnId);
+      segments.forEach((segment, index) => {
+        const continuation = index > 0 || Boolean(entry.turnId && entry.turnId === previousEvent?.line_id && now === Math.round(previousEvent.end * 10));
+        const camera = shotFor(entry, segment, !shots.length, continuation, shots.at(-1)?.item.framing);
+        const lines = entry.speech ? [{
+          id: eventId, speaker: entry.actor.name, speakers: entry.actor.names, text: entry.speech, display_text: segment,
+          continues: continuation, continues_after: index < segments.length - 1 || sameTurnNext, off_screen: entry.actor.outside,
+          start: (now / 10), end: ((now + durations[index]) / 10),
+        }] : [];
+        const item = shotItem(scene, entry, shots.length + 1, durations[index], now, camera, lines);
+        shots.push({ item, ticks: durations[index], turnId: entry.turnId, eventId: entry.speech ? eventId : null, segment, sentenceEnd: !segment || index === segments.length - 1 || /[.!?。！？…]["'”’」』]?\s*$/u.test(segment) });
+        now += durations[index];
+      });
+    }
+    return { shots, events, end: now };
+  }
+
+  function batchEnd(shots, start) {
+    let ticks = 0;
+    let turnEnd = 0;
+    let sentenceEnd = 0;
+    let split = start;
+    while (split < shots.length && ticks + shots[split].ticks <= MAX_BATCH_TICKS) {
+      const current = shots[split];
+      ticks += current.ticks;
+      split += 1;
+      if (!current.turnId || current.turnId !== shots[split]?.turnId) turnEnd = split;
+      if (current.sentenceEnd) sentenceEnd = split;
+    }
+    return split === shots.length ? split : turnEnd || sentenceEnd || split;
+  }
+
+  function approvedReference(catalog, name, kind) {
+    const entry = catalog && Object.prototype.hasOwnProperty.call(catalog, name) ? catalog[name] : null;
+    if (typeof entry?.filename !== 'string' || typeof entry?.url !== 'string') return null;
+    const extensions = kind === 'image' ? /\.(?:png|jpg|jpeg|webp)$/iu : /\.(?:wav|mp3)$/iu;
+    const url = entry.url;
+    if (!url.startsWith('media/') || !extensions.test(url)) return null;
+    try {
+      if (decodeURIComponent(url).split('/').some(part => !part || part === '..' || part === '.' || /[\\?#\x00-\x1f]/u.test(part))) return null;
+    } catch {
+      return null;
+    }
+    const filename = entry.filename.trim();
+    if (!filename) return null;
+    return { url, filename };
+  }
+
+  function promptReferences(scene, shots, number, previousId, assets) {
+    const pending = (tag, kind, label, role, status = 'pending_reference') => ({
+      tag, kind, label, role, status, filename: '', url: null,
+    });
+    const base = number === 1
+      ? pending('@IMAGE1', 'image', scene.shortTitle + ' · 장소 구조·배치 참조', 'location')
+      : { ...pending('@VIDEO1', 'video', '같은 씬 직전 묶음의 생성 영상', 'continuity', 'pending_generation'), depends_on_group: previousId };
+    const speakers = [...new Set(shots.flatMap(shot => shot.item.conti.dialogue.flatMap(line => line.speakers)))];
+    const visible = [...new Set(shots.flatMap(shot => shot.item.conti.dialogue.filter(line => !line.off_screen).flatMap(line => line.speakers)))]
+      .filter(speaker => !/^(?:모두|다같이|학생들|사람들|나레이션|내레이션)$/u.test(speaker));
+    const firstImage = number === 1 ? 2 : 1;
+    const characterRef = (speaker, tag, kind, role, description, catalog) => {
+      const approved = approvedReference(catalog, speaker, kind);
+      return {
+        ...pending(tag, kind, speaker + ' ' + description, role),
+        character: speaker,
+        ...(approved ? { ...approved, status: 'ready' } : {}),
+      };
+    };
+    return [
+      base,
+      ...visible.map((speaker, index) => characterRef(speaker, '@IMAGE' + (index + firstImage), 'image', 'character', '외형 참조', assets?.characters)),
+      ...speakers.map((speaker, index) => characterRef(speaker, '@AUDIO' + (index + 1), 'audio', 'voice', '음색 참조', assets?.voices)),
+    ];
+  }
+
+  function promptGroups(prefix, scene, shots, assets) {
+    const groups = [];
+    let start = 0;
+    while (start < shots.length) {
+      const end = batchEnd(shots, start);
+      const segment = shots.slice(start, end);
+      const batch = groups.length + 1;
+      const id = scene.id + '-G' + pad(batch);
+      const references = promptReferences(scene, segment, batch, groups.at(-1)?.id, assets);
+      let ticks = 0;
+      const cuts = segment.map((shot, index) => {
+        const { item } = shot;
+        const line = item.conti.dialogue[0];
+        const before = (ticks / 10).toFixed(2);
+        ticks += shot.ticks;
+        const after = (ticks / 10).toFixed(2);
+        const voice = line ? ('대사 · ' + line.speaker + (line.off_screen ? ' (화면 밖)' : '') + (line.continues ? ' (이어서)' : '') + '\n“' + line.display_text.trimEnd() + '”') : '대사 · 없음';
+        return [
+          'CUT ' + pad(index + 1) + ' [' + before + '–' + after + '초] · ' + item.conti.frame,
+          '카메라 · ' + item.conti.camera,
+          '화면 · ' + item.conti.content,
+          '전환 · ' + item.conti.transition,
+          voice,
+        ].join('\n');
+      });
+      const referencesText = references.map(reference => reference.tag + ' = ' + reference.label + ' · ' + (reference.status === 'ready' ? reference.filename : '준비 필요'));
+      const text = [
+        prefix.replace(/^E0?/u, '') + '화 · ' + scene.title + ' · 묶음 ' + batch,
+        '대본 기반 초안 · 설계 ' + (ticks / 10).toFixed(1) + '초 · ' + segment.length + '컷',
+        '',
+        '참조',
+        ...referencesText,
+        '',
+        '원문 지문과 대사를 순서대로 따른다. 장소 참조는 공간 구조와 가구 배치에 사용한다.',
+        '각 CUT에는 배정된 대사만 한 번 말한다. 같은 화자의 다음 어구는 한 호흡으로 잇는다.',
+        '연속 컷의 위치·시선·소품을 유지한다. 청자는 다른 화자의 대사를 따라 말하지 않는다.',
+        '표의 시간과 카메라 후보는 연출 검토 후 확정한다.',
+        '',
+        ...cuts.flatMap(cut => [cut, '']),
+      ].join('\n');
+      groups.push({
+        id, scene_id: scene.id, scene_title: scene.title,
+        display_name: 'S#' + scene.scene_number + ' · 생성 초안 ' + batch,
+        shot_ids: segment.map(shot => shot.item.id), text, text_url: null,
+        generation_seconds: ticks / 10, lead_in_seconds: 0, references,
+        first_shot_start: segment[0].item.start, last_shot_end: segment.at(-1).item.end,
+        audio_event_ids: [...new Set(segment.map(shot => shot.eventId).filter(Boolean))],
+        source_paragraph_ids: [...new Set(segment.flatMap(shot => shot.item.conti.source_paragraphs))],
+        status: 'draft', generation_status: 'not_generated', dialogue_layout: 'spoken_spans_per_cut',
+        requires_previous_generated_video: batch > 1, within_design_target_30_seconds: true,
+      });
+      start = end;
+    }
+    return groups;
+  }
+
+  function build({ number, title, filename, paragraphs, assets }) {
+    const episode = Number(number);
+    if (!Number.isInteger(episode) || episode < 4 || episode > 15) throw new Error('대본 업로드는 4화부터 15화까지 가능합니다.');
+    if (!Array.isArray(paragraphs) || !paragraphs.length) throw new Error('읽을 수 있는 대본 문단이 없습니다.');
+    const prefix = 'E' + pad(episode);
+    const sourceName = String(filename ?? '').trim();
+    const parsed = parseParagraphs(prefix, paragraphs, sourceName);
+    const episodeTitle = String(title ?? '').trim() || parsed.detectedTitle;
+    const items = [];
+    const scriptScenes = [];
+    const audioEvents = [];
+    const groups = [];
+    let runningTime = 0;
+    let lastAct = null;
+
+    for (const scene of parsed.scenes) {
+      if (lastAct !== scene.actNumber) {
+        lastAct = scene.actNumber;
+        items.push({ id: prefix + '-A' + pad(lastAct), parent: null, kind: 'act', kindLabel: '액트', title: scene.actTitle, leaf: false, media: null });
+      }
+      const plan = planScene(scene, runningTime);
+      const { id, title: sceneTitle, sourceHeading, scene_number, rows } = scene;
+      items.push({
+        id, kind: 'scene', kindLabel: '씬', parent: prefix + '-A' + pad(lastAct), title: sceneTitle,
+        short_title: scene.shortTitle, scene_number, leaf: false, media: null, duration: (plan.end - runningTime) / 10,
+      });
+      items.push(...plan.shots.map(shot => shot.item));
+      groups.push(...promptGroups(prefix, scene, plan.shots, assets));
+      audioEvents.push(...plan.events);
+      scriptScenes.push({ id, title: sceneTitle, sourceHeading, scene_number, rows });
+      runningTime = plan.end;
+    }
+    if (!groups.length) throw new Error('씬 제목과 인물 목록만 읽었습니다. 장면 안에 대사 또는 지문이 있는지 확인해 주세요.');
+    return {
+      number: episode,
+      title: episodeTitle,
+      data: {
+        number: episode, title: episodeTitle, items,
+        script: {
+          scenes: scriptScenes, notes: parsed.notes, required_count: parsed.requiredCount, required_label: '원문 강조',
+          dialogue_count: audioEvents.length, sourceTitle: parsed.sourceTitle || episodeTitle, sourceFilename: sourceName,
+        },
+        team_prompt_groups: groups, prompt_candidates: [], episode_duration: runningTime / 10,
+        full_movie: null, act_movies: [], scene_movies: [],
+        previs_note: '대본을 기준으로 추정한 컷 시간과 무음 타이밍',
+        prompt_note: '대본에서 만든 연출 초안입니다. 표시된 장소·인물·음성 자료와 컷 구도를 확인해 주세요.',
+        source_files: sourceName ? [{ label: '업로드 원본 대본', path: sourceName }] : [],
+        audio_events: audioEvents, external_generation_verified: false,
+      },
+    };
+  }
+
+  const api = Object.freeze({ build });
+  root.StudioEpisodeBuilder = api;
+  if (typeof module === 'object' && module.exports) module.exports = api;
+})(globalThis);
