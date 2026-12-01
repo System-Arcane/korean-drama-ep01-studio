@@ -106,9 +106,13 @@
 
   function isNarrative(text, known) {
     if (stageOnly.test(text) || /^(?:컷\s*\d|CUT\s*\d|(?:FADE|DISSOLVE|CUT TO)\b)/iu.test(text)) return true;
-    const narrated = /(?:는다|ㄴ다|했다|였다|있다|없다|보인다|인다|나온다|간다|된다|선다|본다|웃는다|니까\.)[.。]?$/u;
-    return narrated.test(text) && !/^(?:저|나|우리|너|제|내|아니|그래)[\s,.!]/u.test(text)
-      && ([...known].some(name => text.startsWith(name)) || /(?:카메라|화면|사진|정적|암전|장면|복도|창|문\s|소리|잠시|사람들)/u.test(text));
+    if (/^(?:저|나|우리|너|제|내|아니|그래)[\s,.!]/u.test(text)) return false;
+    const startsWithName = [...known].some(name => text.startsWith(name));
+    const namedSubject = [...known].some(name => text.startsWith(name) && /^[이가은는과와]\s/u.test(text.slice(name.length)));
+    const statedAction = namedSubject && /다[.。]?$/u.test(text) && !/(?:습니다|입니다|합니다)[.。]?$/u.test(text);
+    const narrated = /(?:는다|했다|였다|있다|없다|보인다|인다|나온다|간다|된다|선다|본다|웃는다)[.。]?$/u;
+    return statedAction || (narrated.test(text)
+      && (startsWithName || /(?:카메라|화면|사진|정적|암전|장면|복도|창|문\s|소리|잠시|사람들)/u.test(text)));
   }
 
   function collectCast(text, known) {
@@ -322,13 +326,13 @@
     const moveCue = /(?:들어|나가|나오|지나|일어|다가|앉|걷|뛰|문을 열|출입)/u.test(sourceDirection);
     const responseCue = /(?:쳐다|바라|고개|눈길|눈을|웃|놀라|듣|끄덕|미소|대답)/u.test(sourceDirection);
     const endQuestion = /[?？]\s*$/u.test(segment);
-    if (physicalCue) return { frame: '지문 속 손과 소품', camera: '소품 인서트 후보', cue: '원문에 지정된 소품이나 손동작이 보이는 시점' };
-    if (firstInScene || moveCue) return { frame: '인물과 공간의 관계', camera: '관계가 보이는 전체숏 후보', cue: firstInScene ? '장면 전환과 첫 행동' : '원문에 지정된 이동이나 자세 전환' };
-    if (entry.actor?.outside) return { frame: '화면 밖 화자가 말을 건네는 상황', camera: '지문 속 상대 또는 환경을 확인한 뒤 결정', cue: '화면 밖 대사 시작' };
-    if (endQuestion || responseCue) return { frame: endQuestion ? '질문을 건네는 관계' : '지문 속 시선이나 반응', camera: '화자와 청자의 관계를 읽을 수 있는 구도 후보', cue: endQuestion ? '질문의 어구가 끝나는 시점' : '원문의 시선이나 반응이 시작되는 시점' };
-    if (continues && priorFrame !== '말을 듣는 관계') return { frame: '말을 듣는 관계', camera: '청자 포함 구도 후보', cue: '같은 화자의 다음 문장 시작' };
-    if (entry.actor) return { frame: entry.actor.name + '의 발화와 관계', camera: '대화 위치와 시선축을 확인한 뒤 결정', cue: '원문에 배정된 발화 시작' };
-    return { frame: '지문에 지정된 행동', camera: '동작을 읽을 수 있는 구도 후보', cue: '원문에 적힌 다음 행동 시작' };
+    if (physicalCue) return { focus: 'prop', frame: '지문 속 손과 소품', camera: '소품 인서트 후보', cue: '원문에 지정된 소품이나 손동작이 보이는 시점' };
+    if (firstInScene || moveCue) return { focus: 'space', frame: '인물과 공간의 관계', camera: '관계가 보이는 전체숏 후보', cue: firstInScene ? '장면 전환과 첫 행동' : '원문에 지정된 이동이나 자세 전환' };
+    if (entry.actor?.outside) return { focus: 'offscreen', frame: '화면 밖 화자가 말을 건네는 상황', camera: '지문 속 상대 또는 환경을 확인한 뒤 결정', cue: '화면 밖 대사 시작' };
+    if (endQuestion || responseCue) return { focus: 'reaction', frame: endQuestion ? '질문을 건네는 관계' : '지문 속 시선이나 반응', camera: '화자와 청자의 관계를 읽을 수 있는 구도 후보', cue: endQuestion ? '질문의 어구가 끝나는 시점' : '원문의 시선이나 반응이 시작되는 시점' };
+    if (continues && priorFrame !== '말을 듣는 관계') return { focus: 'listener', frame: '말을 듣는 관계', camera: '청자 포함 구도 후보', cue: '같은 화자의 다음 문장 시작' };
+    if (entry.actor) return { focus: 'speaker', frame: entry.actor.name + '의 발화와 관계', camera: '대화 위치와 시선축을 확인한 뒤 결정', cue: '원문에 배정된 발화 시작' };
+    return { focus: 'action', frame: '지문에 지정된 행동', camera: '동작을 읽을 수 있는 구도 후보', cue: '원문에 적힌 다음 행동 시작' };
   }
 
   function shotItem(scene, entry, number, ticks, start, shot, lines) {
@@ -367,7 +371,11 @@
           start: (now / 10), end: ((now + durations[index]) / 10),
         }] : [];
         const item = shotItem(scene, entry, shots.length + 1, durations[index], now, camera, lines);
-        shots.push({ item, ticks: durations[index], turnId: entry.turnId, eventId: entry.speech ? eventId : null, segment, sentenceEnd: !segment || index === segments.length - 1 || /[.!?。！？…]["'”’」』]?\s*$/u.test(segment) });
+        shots.push({
+          item, ticks: durations[index], focus: camera.focus, sourceAction: entry.direction || entry.action || '',
+          turnId: entry.turnId, eventId: entry.speech ? eventId : null, segment,
+          sentenceEnd: !segment || index === segments.length - 1 || /[.!?。！？…]["'”’」』]?\s*$/u.test(segment),
+        });
         now += durations[index];
       });
     }
@@ -406,33 +414,119 @@
   }
 
   function promptReferences(scene, shots, number, previousId, assets) {
-    const pending = (tag, kind, label, role, status = 'pending_reference') => ({
-      tag, kind, label, role, status, filename: '', url: null,
+    const pending = (kind, label, role, status = 'pending_reference') => ({
+      tag: '준비 중', kind, label, role, status, filename: '', url: null,
     });
     const base = number === 1
-      ? pending('@IMAGE1', 'image', scene.shortTitle + ' · 장소 구조·배치 참조', 'location')
-      : { ...pending('@VIDEO1', 'video', '같은 씬 직전 묶음의 생성 영상', 'continuity', 'pending_generation'), depends_on_group: previousId };
+      ? pending('image', scene.shortTitle + ' · 장소 구조·배치 참조', 'location')
+      : { ...pending('video', '같은 씬 직전 묶음의 생성 영상', 'continuity', 'pending_generation'), depends_on_group: previousId };
     const speakers = [...new Set(shots.flatMap(shot => shot.item.conti.dialogue.flatMap(line => line.speakers)))];
-    const visible = [...new Set(shots.flatMap(shot => shot.item.conti.dialogue.filter(line => !line.off_screen).flatMap(line => line.speakers)))]
+    const visible = [...new Set(shots.filter(shot => shot.focus !== 'prop').flatMap(shot => shot.item.conti.dialogue.filter(line => !line.off_screen).flatMap(line => line.speakers)))]
       .filter(speaker => !/^(?:모두|다같이|학생들|사람들|나레이션|내레이션)$/u.test(speaker));
-    const firstImage = number === 1 ? 2 : 1;
-    const characterRef = (speaker, tag, kind, role, description, catalog) => {
+    const counters = { image: 0, audio: 0 };
+    const characterRef = (speaker, kind, role, description, catalog) => {
       const approved = approvedReference(catalog, speaker, kind);
+      const tag = kind === 'image' ? '@Image ' : '@Audio ';
       return {
-        ...pending(tag, kind, speaker + ' ' + description, role),
+        ...pending(kind, speaker + ' ' + description, role),
         character: speaker,
-        ...(approved ? { ...approved, status: 'ready' } : {}),
+        ...(approved ? { ...approved, status: 'ready', tag: tag + (++counters[kind]) } : {}),
       };
     };
     return [
       base,
-      ...visible.map((speaker, index) => characterRef(speaker, '@IMAGE' + (index + firstImage), 'image', 'character', '외형 참조', assets?.characters)),
-      ...speakers.map((speaker, index) => characterRef(speaker, '@AUDIO' + (index + 1), 'audio', 'voice', '음색 참조', assets?.voices)),
+      ...visible.map(speaker => characterRef(speaker, 'image', 'character', '외형 참조', assets?.characters)),
+      ...speakers.map(speaker => characterRef(speaker, 'audio', 'voice', '음색 참조', assets?.voices)),
     ];
   }
 
-  function promptGroups(prefix, scene, shots, assets) {
+  const optics = {
+    prop: '29° detail on the scripted prop and contact',
+    space: '63° wide on the characters and their surroundings',
+    offscreen: '47° medium frame on the visible subject',
+    reaction: '47° medium framing on the scripted exchange',
+    listener: '47° medium framing with the established listener in view',
+    speaker: '47° medium on the scripted speaker',
+    action: '47° medium on the scripted action',
+  };
+
+  function actingNotes(shots) {
+    const notes = new Map();
+    for (let index = 0; index < shots.length - 1; index += 1) {
+      const question = shots[index].item.conti.dialogue[0];
+      const reply = shots[index + 1].item.conti.dialogue[0];
+      if (!question || !reply || question.off_screen || reply.off_screen || question.speaker === reply.speaker) continue;
+      if (!/[?？]["”’']?\s*$/u.test(question.display_text)) continue;
+      notes.set(shots[index].item.id, question.speaker + ' asks for the information in the spoken question. ' + reply.speaker + ' listens through its final word.');
+      notes.set(shots[index + 1].item.id, reply.speaker + ' takes the next scripted turn. ' + question.speaker + ' follows the words they receive.');
+    }
+    return notes;
+  }
+
+  function seedancePrompt(scene, shots, references, notes) {
+    let ticks = 0;
+    const stages = shots.map(shot => {
+      const start = (ticks / 10).toFixed(2);
+      ticks += shot.ticks;
+      return { ...shot, start, end: (ticks / 10).toFixed(2) };
+    });
+    const total = stages.at(-1).end;
+    const active = references.filter(reference => reference.status === 'ready' && reference.url);
+    const activeLines = active.map(reference => reference.tag + ' = ' + reference.character
+      + (reference.role === 'voice' ? ' — match the reference for voice timbre. Use the scripted words and timing.'
+        : ' — match the reference for face, hair, and build. Follow any wardrobe changes given in the script.'));
+    const first = stages[0];
+    const firstLine = first.item.conti.dialogue[0];
+    const opening = first.sourceAction
+      ? 'Open on the script’s first visible task: “' + first.sourceAction + '”.'
+      : firstLine && !firstLine.off_screen
+        ? 'Begin on ' + firstLine.speaker + ' in the scripted setting, at the start of the assigned speech.'
+        : 'Begin on the visible setting and its scripted occupants.';
+    const acting = stages.flatMap(stage => {
+      const note = notes.get(stage.item.id);
+      return note ? ['At ' + stage.start + '–' + stage.end + 's: ' + note] : [];
+    });
+    const action = stages.map((stage, index) => {
+      const line = stage.item.conti.dialogue[0];
+      const voice = line && ('Spoken once by ' + line.speaker + (line.off_screen ? ', off screen' : '') + ': “' + line.display_text.trimEnd() + '”');
+      const heading = stage.start + '–' + stage.end + 's — CUT ' + pad(index + 1) + ' — ' + optics[stage.focus] + (index ? ' — HARD CUT' : '');
+      return [
+        heading,
+        stage.sourceAction && 'Scripted physical cue: “' + stage.sourceAction + '”.',
+        voice,
+        line?.continues && 'Keep the same voice and cadence through this fragment.',
+        'END STATE: Retain the position, orientation, and prop placement reached at ' + stage.end + 's.',
+      ].filter(Boolean).join('\n');
+    });
+    const location = scene.sourceHeading
+      ? 'Use this location and time from the script: “' + scene.shortTitle + '”.'
+      : 'Set the action in the space established by the scripted cues.';
+    const format = stages.length === 1
+      ? 'One continuous shot, ' + total + 's. Hold the framing through the full interval.'
+      : 'Timed multishot, ' + total + 's total. HARD CUT at the listed boundaries and hold the framing within each stage.';
+    const speech = stages.some(stage => stage.item.conti.dialogue.length);
+    const blocks = [
+      ['SCENE CONTEXT', location],
+      activeLines.length && ['ACTIVE REFERENCES', ...activeLines],
+      ['FIRST FRAME / BLOCKING', opening],
+      ['FORMAT MODE', format],
+      ['OPTICS', 'Use the field of view specified at each timestamp.'],
+      ['CAMERA', 'Hold the stage framing and focus through each interval. Establish the screen axis from the scripted positions.'],
+      acting.length && ['ACTING TASK', ...acting, 'Eyes stay engaged in the scripted exchange. Keep breathing and blinking natural.'],
+      ['ACTION', action.join('\n\n')],
+      speech && ['AUDIO', 'Deliver the assigned fragments at the stated times. Keep each voice attached to its named speaker, with continuous breath and cadence across picture edits. Visible listeners stay attentive and quiet.'],
+      ['STYLE', 'Naturalistic live-action drama. Real-time movement.'],
+      ['POSITIVE LOCKS',
+        'Maintain the established screen direction, people, prop positions, and light across cuts.',
+        'Keep the original scripted action and dialogue order.',
+      ],
+    ];
+    return blocks.filter(Boolean).map(block => block.join('\n')).join('\n\n') + '\n';
+  }
+
+  function promptGroups(scene, shots, assets) {
     const groups = [];
+    const notes = actingNotes(shots);
     let start = 0;
     while (start < shots.length) {
       const end = batchEnd(shots, start);
@@ -440,37 +534,8 @@
       const batch = groups.length + 1;
       const id = scene.id + '-G' + pad(batch);
       const references = promptReferences(scene, segment, batch, groups.at(-1)?.id, assets);
-      let ticks = 0;
-      const cuts = segment.map((shot, index) => {
-        const { item } = shot;
-        const line = item.conti.dialogue[0];
-        const before = (ticks / 10).toFixed(2);
-        ticks += shot.ticks;
-        const after = (ticks / 10).toFixed(2);
-        const voice = line ? ('대사 · ' + line.speaker + (line.off_screen ? ' (화면 밖)' : '') + (line.continues ? ' (이어서)' : '') + '\n“' + line.display_text.trimEnd() + '”') : '대사 · 없음';
-        return [
-          'CUT ' + pad(index + 1) + ' [' + before + '–' + after + '초] · ' + item.conti.frame,
-          '카메라 · ' + item.conti.camera,
-          '화면 · ' + item.conti.content,
-          '전환 · ' + item.conti.transition,
-          voice,
-        ].join('\n');
-      });
-      const referencesText = references.map(reference => reference.tag + ' = ' + reference.label + ' · ' + (reference.status === 'ready' ? reference.filename : '준비 필요'));
-      const text = [
-        prefix.replace(/^E0?/u, '') + '화 · ' + scene.title + ' · 묶음 ' + batch,
-        '대본 기반 초안 · 설계 ' + (ticks / 10).toFixed(1) + '초 · ' + segment.length + '컷',
-        '',
-        '참조',
-        ...referencesText,
-        '',
-        '원문 지문과 대사를 순서대로 따른다. 장소 참조는 공간 구조와 가구 배치에 사용한다.',
-        '각 CUT에는 배정된 대사만 한 번 말한다. 같은 화자의 다음 어구는 한 호흡으로 잇는다.',
-        '연속 컷의 위치·시선·소품을 유지한다. 청자는 다른 화자의 대사를 따라 말하지 않는다.',
-        '표의 시간과 카메라 후보는 연출 검토 후 확정한다.',
-        '',
-        ...cuts.flatMap(cut => [cut, '']),
-      ].join('\n');
+      const ticks = segment.reduce((sum, shot) => sum + shot.ticks, 0);
+      const text = seedancePrompt(scene, segment, references, notes);
       groups.push({
         id, scene_id: scene.id, scene_title: scene.title,
         display_name: 'S#' + scene.scene_number + ' · 생성 초안 ' + batch,
@@ -514,7 +579,7 @@
         short_title: scene.shortTitle, scene_number, leaf: false, media: null, duration: (plan.end - runningTime) / 10,
       });
       items.push(...plan.shots.map(shot => shot.item));
-      groups.push(...promptGroups(prefix, scene, plan.shots, assets));
+      groups.push(...promptGroups(scene, plan.shots, assets));
       audioEvents.push(...plan.events);
       scriptScenes.push({ id, title: sceneTitle, sourceHeading, scene_number, rows });
       runningTime = plan.end;
@@ -532,7 +597,7 @@
         team_prompt_groups: groups, prompt_candidates: [], episode_duration: runningTime / 10,
         full_movie: null, act_movies: [], scene_movies: [],
         previs_note: '대본을 기준으로 추정한 컷 시간과 무음 타이밍',
-        prompt_note: '대본에서 만든 연출 초안입니다. 표시된 장소·인물·음성 자료와 컷 구도를 확인해 주세요.',
+        prompt_note: 'Seedance 2.5 연출 초안입니다. 영문 지시와 원문 대사로 구성됩니다. 생성 전 컷 구도와 참조 파일을 확인하세요.',
         source_files: sourceName ? [{ label: '업로드 원본 대본', path: sourceName }] : [],
         audio_events: audioEvents, external_generation_verified: false,
       },
