@@ -11,6 +11,7 @@
     "생성 묶음은 지정된 길이 내에서 0.0초부터 빈틈 없이 쓴다. 시간이 먼저 오는 컷 제목, 내부 HARD CUT 시점, 각 구간의 END STATE를 명시한다. 원문과 승인된 콘티에 근거가 있는 경우 카메라 높이·이동·시선축, 화각(FOV), 광원과 손·소품 위치를 구체화한다.",
     "각 시간대에 실제 들리는 어구만 한 번 배정하고, 청자·소품 화면에서 원래 화자가 계속 말하면 화면 밖으로 표시한다. 입 모양은 현재 화면에서 말하는 화자에게만 맞춘다. 한 발화의 중간에서 불필요한 멈춤을 만들지 않는다.",
     "지시는 이어갈 구도·동작·시선·광원·소품 상태를 긍정형으로 적는다. 입력에 없는 대사나 사건을 만들지 않는다. 필수 참조나 블로킹 정보가 빠져 실제 출력에 영향을 주면 프롬프트 밖에 확인이 필요한 항목을 적는다.",
+    ...globalThis.StudioPromptFinish.koreanRules,
   ];
 
   function sceneContext(scene, notes) {
@@ -60,7 +61,8 @@
       "아래 생성 묶음 하나를 Higgsfield Seedance 프롬프트로 다듬어줘. 씬 전체는 연기와 연결을 이해하는 맥락이다.",
       project + " · " + episode + "화 · " + group.display_name,
       "생성 길이 " + group.generation_seconds + "초" +
-        (group.lead_in_seconds ? " · 앞 확인 구간 " + group.lead_in_seconds + "초" : ""),
+        (group.lead_in_seconds ? " · 앞 확인 구간 " + group.lead_in_seconds + "초" : "") +
+        (group.lead_out_seconds ? " · 마지막 컷 여유 " + group.lead_out_seconds + "초" : ""),
       "준비된 참조와 준비할 자료",
       formatReferences(group.references, true) || "참조 목록 없음",
       "제작 콘티 · 대상 컷만",
